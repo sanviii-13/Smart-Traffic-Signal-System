@@ -61,8 +61,17 @@ class TrafficPanel extends JPanel {
     private final String[] order = {"North", "East", "South", "West"};
 
     private int signalIndex = 0;
-    private String greenRoad = "North";
+    String greenRoad = "North";
+    int countdown = 10;
+    String signalState = "GREEN";
 
+    boolean emergencyMode = false;
+    String emergencyRoad = "";
+    int emergencyCountdown = 5;
+
+    String pausedRoad = "";
+    int pausedCountdown = 0;
+    String pausedState = "GREEN";
     public TrafficPanel() {
         vehicles.add(new VehicleSprite("North", false));
         vehicles.add(new VehicleSprite("East", false));
@@ -74,6 +83,7 @@ class TrafficPanel extends JPanel {
 
         if (!emergencyQueue.isEmpty()) {
             greenRoad = emergencyQueue.peek().direction;
+            notifyAll();
             return;
         }
 
@@ -83,6 +93,8 @@ class TrafficPanel extends JPanel {
         String msg = "Green Signal: " + greenRoad;
         LoggerUtil.log(msg);
         DatabaseLogger.save(msg);
+
+        notifyAll();
     }
 
     public synchronized void addAmbulance(String road) {
@@ -90,27 +102,36 @@ class TrafficPanel extends JPanel {
         VehicleSprite amb = new VehicleSprite(road, true);
         emergencyQueue.add(amb);
         vehicles.add(amb);
-        greenRoad = road;
 
-        String msg = "Ambulance From: " + road;
-        LoggerUtil.log(msg);
-        DatabaseLogger.save(msg);
+        // Freeze current state immediately
+        pausedRoad = greenRoad;
+        pausedCountdown = countdown;
+        pausedState = signalState;
+
+        emergencyRoad = road;
+        emergencyMode = true;
+
+        repaint();      // update UI instantly
     }
-
     public synchronized void updateVehicles() {
 
         ArrayList<VehicleSprite> newVehicles = new ArrayList<>();
-
         Iterator<VehicleSprite> it = vehicles.iterator();
 
         while (it.hasNext()) {
 
             VehicleSprite v = it.next();
-
-            boolean green = greenRoad.equals(v.direction);
             VehicleSprite front = getFrontVehicle(v);
 
-            v.move(green, front);
+            boolean allowMove;
+
+            if (emergencyMode) {
+                allowMove = v.ambulance && v.direction.equals(emergencyRoad);
+            } else {
+                allowMove = greenRoad.equals(v.direction);
+            }
+
+            v.move(allowMove, front);
 
             if (v.finished()) {
 
@@ -174,8 +195,10 @@ class TrafficPanel extends JPanel {
         g2.fillRect(0, 0, w, h);
 
         g2.setColor(new Color(45, 45, 45));
-        g2.fillRect(offsetX + 285, 0, 230, h);
-        g2.fillRect(0, offsetY + 285, w, 230);
+     // Wider roads
+        g2.fillRect(offsetX + 250, 0, 300, h);
+        g2.fillRect(0, offsetY + 250, w, 300);
+        
 
         g2.setColor(new Color(110, 110, 110));
         g2.fillOval(offsetX + 255, offsetY + 255, 290, 290);
@@ -189,24 +212,32 @@ class TrafficPanel extends JPanel {
         drawVerticalZebra(g2, offsetX + 535, offsetY + 285, 35, 230);
 
         g2.setColor(Color.WHITE);
-        for (int i = 0; i < h; i += 40)
-            g2.fillRect(offsetX + 397, i, 6, 20);
 
-        for (int i = 0; i < w; i += 40)
-            g2.fillRect(i, offsetY + 397, 20, 6);
+     // Vertical road -> 3 lanes
+     for (int i = 0; i < h; i += 40) {
+         g2.fillRect(offsetX + 350, i, 4, 20);
+         g2.fillRect(offsetX + 450, i, 4, 20);
+     }
+
+     // Horizontal road -> 3 lanes
+     for (int i = 0; i < w; i += 40) {
+         g2.fillRect(i, offsetY + 350, 20, 4);
+         g2.fillRect(i, offsetY + 450, 20, 4);
+     }
 
         drawSignal(g2, offsetX + 550, offsetY + 190, greenRoad.equals("North"), 180);
         drawSignal(g2, offsetX + 575, offsetY + 550, greenRoad.equals("East"), 270);
         drawSignal(g2, offsetX + 220, offsetY + 575, greenRoad.equals("South"), 0);
         drawSignal(g2, offsetX + 190, offsetY + 220, greenRoad.equals("West"), 90);
 
+
         g2.setColor(new Color(0, 0, 0, 170));
         g2.fillRoundRect(offsetX + 10, offsetY + 10, 250, 50, 20, 20);
 
         g2.setColor(Color.WHITE);
         g2.setFont(new Font("Segoe UI", Font.BOLD, 22));
-        g2.drawString("GREEN: " + greenRoad, offsetX + 25, offsetY + 42);
-
+        int shownTime = emergencyMode ? emergencyCountdown : countdown;
+        g2.drawString(signalState + ": " + greenRoad + " (" + shownTime + "s)", offsetX + 25, offsetY + 42);
         for (VehicleSprite v : vehicles) {
             v.draw(g2, offsetX, offsetY);
         }
@@ -229,14 +260,41 @@ class TrafficPanel extends JPanel {
         AffineTransform old = g2.getTransform();
         g2.rotate(Math.toRadians(angle), x + 15, y + 35);
 
+        // Black signal body
         g2.setColor(Color.BLACK);
-        g2.fillRoundRect(x, y, 30, 70, 10, 10);
+        g2.fillRoundRect(x, y, 32, 78, 10, 10);
 
-        g2.setColor(green ? Color.GREEN : Color.RED);
-        g2.fillOval(x + 7, y + 25, 16, 16);
+        // Light at top
+        if (green && signalState.equals("GREEN")) {
+            g2.setColor(Color.GREEN);
+        } else if (green && signalState.equals("YELLOW")) {
+            g2.setColor(Color.YELLOW);
+        } else {
+            g2.setColor(Color.RED);
+        }
 
+        g2.fillOval(x + 8, y + 8, 16, 16);
+
+        // Countdown below light (inside box)
+        g2.setColor(Color.WHITE);
+        g2.setFont(new Font("Arial", Font.BOLD, 14));
+
+        String time;
+
+        if (green) {
+            if (emergencyMode && greenRoad.equals(emergencyRoad)) {
+                time = String.valueOf(emergencyCountdown);
+            } else {
+                time = String.valueOf(countdown);
+            }
+        } else {
+            time = "0";
+        }
+        g2.drawString(time, x + 10, y + 48);
+
+        // Pole
         g2.setColor(Color.GRAY);
-        g2.fillRect(x + 12, y + 70, 6, 18);
+        g2.fillRect(x + 13, y + 78, 6, 18);
 
         g2.setTransform(old);
     }
@@ -267,18 +325,33 @@ class VehicleSprite {
         }
 
         switch (direction) {
-            case "North": x = 335; y = -70; break;
-            case "East":  x = 880; y = 335; break;
-            case "South": x = 455; y = 880; break;
-            case "West":  x = -70; y = 455; break;
-        }
+
+        case "North":
+            x = ambulance ? 400 : 320;
+            y = -70;
+            break;
+
+        case "East":
+            x = 880;
+            y = ambulance ? 400 : 320;
+            break;
+
+        case "South":
+            x = ambulance ? 400 : 480;
+            y = 880;
+            break;
+
+        case "West":
+            x = -70;
+            y = ambulance ? 400 : 480;
+            break;
+    }
     }
 
     public void move(boolean green, VehicleSprite front) {
 
-        if (!ambulance) {
-            if (front != null && distanceTo(front) <= normalGap) return;
-        }
+    	if (!ambulance && front != null && distanceTo(front) <= normalGap)
+    	    return;
 
         final int NORTH_STOP = 140;
         final int EAST_STOP  = 610;
@@ -390,16 +463,55 @@ class SignalThread extends Thread {
 
     @Override
     public void run() {
+
         while (true) {
             try {
-                Thread.sleep(10000);
-                panel.rotateSignal();
+
+                // 🚑 Immediate Emergency Check
+                if (panel.emergencyMode) {
+
+                    panel.greenRoad = panel.emergencyRoad;
+                    panel.signalState = "GREEN";
+
+                    for (int i = 5; i >= 1; i--) {
+                        panel.emergencyCountdown = i;
+                        panel.repaint();
+                        Thread.sleep(1000);
+                    }
+
+                    // Resume frozen signal
+                    panel.greenRoad = panel.pausedRoad;
+                    panel.countdown = panel.pausedCountdown;
+                    panel.signalState = panel.pausedState;
+
+                    panel.emergencyMode = false;
+                    continue;
+                }
+
+                // 🚦 Normal countdown (checks every second)
+                panel.repaint();
+                Thread.sleep(1000);
+
+                if (!panel.emergencyMode) {
+                    panel.countdown--;
+
+                    if (panel.countdown <= 3)
+                        panel.signalState = "YELLOW";
+                    else
+                        panel.signalState = "GREEN";
+
+                    if (panel.countdown == 0) {
+                        panel.countdown = 10;
+                        panel.rotateSignal();
+                    }
+                }
+
             } catch (Exception e) {
                 e.printStackTrace();
             }
         }
     }
-}
+}  
 
 class AnimationThread extends Thread {
 
